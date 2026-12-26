@@ -1,11 +1,10 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { saveCheck } from "./db.ts";
+import { sites } from "./sites.ts";
 
-const url = "https://example.com";
-const mustContain = "Example Domain";
 const api = `https://api.telegram.org/bot${process.env.BOT_TOKEN}`;
-let failures = 0;
-let lastStatus = "Проверок ещё не было";
+const failures = new Map<string, number>();
+const statuses = new Map<string, string>();
 
 async function notify(text: string) {
   try {
@@ -21,7 +20,7 @@ async function notify(text: string) {
   }
 }
 
-async function check(url: string, mustContain = "") {
+async function check(url: string, mustContain: string) {
   const start = performance.now();
   try {
     const r = await fetch(url, { signal: AbortSignal.timeout(10_000) });
@@ -34,24 +33,28 @@ async function check(url: string, mustContain = "") {
 }
 
 async function monitor() {
-  const result = await check(url, mustContain);
-  console.log(new Date().toLocaleTimeString(), result);
-  const uptime = saveCheck(url, result.ok, result.status, result.ms);
-  console.log("Аптайм:", uptime);
+  for (const { url, mustContain } of sites) {
+    const result = await check(url, mustContain);
+    const uptime = saveCheck(url, result.ok, result.status, result.ms);
+    console.log(new Date().toLocaleTimeString(), url, result.ok, uptime);
 
-  lastStatus = `${result.ok ? "🟢 Работает" : "🔴 Проблема"}: ${url}
-Ответ: ${result.ms ?? "—"} мс
-Аптайм: ${uptime}`;
+    statuses.set(
+      url,
+      `${result.ok ? "🟢" : "🔴"} ${url}
+Ответ: ${result.ms ?? "—"} мс, аптайм: ${uptime}`,
+    );
 
-  if (result.ok) {
-    if (failures >= 3) await notify("✅ Сайт снова работает: " + url);
-    failures = 0;
-  } else {
-    failures++;
-    if (failures === 3) await notify("🔴 Сайт не работает: " + url);
+    const count = failures.get(url) ?? 0;
+    if (result.ok) {
+      if (count >= 3) await notify("✅ Сайт снова работает: " + url);
+      failures.set(url, 0);
+    } else {
+      failures.set(url, count + 1);
+      if (count + 1 === 3) await notify("🔴 Сайт не работает: " + url);
+    }
   }
 
-  setTimeout(monitor, 10_000);
+  setTimeout(monitor, 60_000);
 }
 
 async function listen() {
@@ -71,7 +74,9 @@ async function listen() {
         offset = update.update_id + 1;
         const message = update.message;
         const isMine = String(message?.chat.id) === process.env.CHAT_ID;
-        if (isMine && message.text === "/status") await notify(lastStatus);
+        if (isMine && message.text === "/status") {
+          await notify([...statuses.values()].join("\n\n"));
+        }
       }
     } catch (error) {
       console.log("Telegram недоступен:", String(error));
